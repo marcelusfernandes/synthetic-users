@@ -1,0 +1,47 @@
+{
+  "versao": 1,
+  "link": "http://127.0.0.1:9/pagina-local",
+  "objetivo": "Verificar se o preço do plano anual aparece antes do cadastro",
+  "usuarios": [
+    {
+      "id": "u1",
+      "nome": "Lia Campos",
+      "percurso": [
+        {
+          "turno": 1,
+          "pagina": "Planos",
+          "acao": "leu a tabela de preços na primeira dobra",
+          "percebeu": "o preço do plano anual está visível na primeira dobra, antes de qualquer pedido de cadastro",
+          "instrucoes": "Abrir o detalhe do plano anual e conferir se o preço continua visível antes do cadastro"
+        },
+        {
+          "turno": 2,
+          "pagina": "Detalhe do plano anual",
+          "acao": "abriu o detalhe do plano anual",
+          "percebeu": "no detalhe, o valor anual segue visível e o cadastro só aparece depois do preço",
+          "instrucoes": "Encerrar: o preço anual apareceu antes do cadastro nas duas páginas"
+        }
+      ]
+    },
+    {
+      "id": "u2",
+      "nome": "Rui Pacheco",
+      "percurso": [
+        {
+          "turno": 1,
+          "pagina": "Início",
+          "acao": "procurou o preço pelo menu principal",
+          "percebeu": "na página inicial não há preço do plano anual, só um convite para ver os planos",
+          "instrucoes": "Entrar em Planos e rolar até achar o valor anual, sem cadastrar"
+        },
+        {
+          "turno": 2,
+          "pagina": "Planos",
+          "acao": "rolou a página de planos até o fim da tabela",
+          "percebeu": "o preço do plano anual só aparece depois de rolar, ainda antes do cadastro, num trecho fácil de perder",
+          "instrucoes": "Encerrar: o preço existe antes do cadastro, mas não está visível de imediato"
+        }
+      ]
+    }
+  ]
+}
