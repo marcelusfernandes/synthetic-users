@@ -1,0 +1,529 @@
+"""
+Prova da navegação real (#39).
+
+Sobe uma página local num servidor HTTP de verdade e pede ao fluxo em
+`navegacao/navegar.mjs` que cada usuário da rodada abra o link num
+navegador isolado. O navegador lê o que está visível e age na página;
+o servidor registra a sessão, a prova calculada pelo JavaScript da
+página e a ação. Nada é mockado e não há provedor pago nem dado real.
+
+Negative control: sem o fluxo de navegação, a asserção de que cada
+usuário abriu o link e agiu na página falha.
+"""
+import base64
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import tempfile
+import threading
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlsplit
+
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+SCRIPT = os.path.join(REPO_ROOT, "navegacao", "navegar.mjs")
+EXEMPLO = os.path.join(REPO_ROOT, "navegacao", "exemplo", "rodada.json")
+FORMATO = os.path.join(REPO_ROOT, "navegacao", "FORMATO.md")
+
+TITULO_CATALOGO = "Catálogo local de prova"
+TITULO_DETALHES = "Detalhes do café especial"
+TITULO_OFERTAS = "Ofertas do dia"
+TITULO_AVALIACOES = "Avaliações da comunidade"
+TITULO_CONDICOES = "Condições da oferta"
+BOTAO_DETALHES = "Ver detalhes do café especial"
+BOTAO_OFERTAS = "Ver ofertas do dia"
+BOTAO_AVALIACOES = "Ler avaliações da comunidade"
+BOTAO_CONDICOES = "Ver condições da oferta"
+BOTAO_VOLTAR = "Voltar ao catálogo"
+FRASE_EXPLORACAO = (
+    "Café especial da casa. Origem única, notas de cacau e descrição longa para quem explora."
+)
+FRASE_PRECO = (
+    "Oferta relâmpago: café tradicional com desconto de 30%. Preço promocional: R$ 18,00."
+)
+FRASE_DETALHES = (
+    "Origem única no cerrado, notas de cacau e torra média. A comunidade descreve aroma doce."
+)
+FRASE_OFERTA = (
+    "Desconto de 30% no café tradicional. Preço promocional: R$ 18,00. "
+    "A condição da oferta limita uma unidade."
+)
+FRASE_AVALIACOES = "A comunidade destaca o aroma de cacau e a origem única deste café."
+FRASE_CONDICOES = (
+    "O desconto de 30% vale para uma unidade por sessão e não acumula com outro cupom."
+)
+
+PAGINAS = {
+    "catalogo": {
+        "titulo": TITULO_CATALOGO,
+        "paragrafos": [FRASE_EXPLORACAO, FRASE_PRECO],
+        "botoes": [
+            {"id": "ver-detalhes", "texto": BOTAO_DETALHES, "destino": "detalhes"},
+            {"id": "ver-ofertas", "texto": BOTAO_OFERTAS, "destino": "ofertas"},
+        ],
+    },
+    "detalhes": {
+        "titulo": TITULO_DETALHES,
+        "paragrafos": [FRASE_DETALHES],
+        "botoes": [
+            {"id": "ler-avaliacoes", "texto": BOTAO_AVALIACOES, "destino": "avaliacoes"},
+            {"id": "voltar-catalogo", "texto": BOTAO_VOLTAR, "destino": "catalogo"},
+        ],
+    },
+    "ofertas": {
+        "titulo": TITULO_OFERTAS,
+        "paragrafos": [FRASE_OFERTA],
+        "botoes": [
+            {"id": "ver-condicoes", "texto": BOTAO_CONDICOES, "destino": "condicoes"},
+            {"id": "voltar-ofertas", "texto": BOTAO_VOLTAR, "destino": "catalogo"},
+        ],
+    },
+    "avaliacoes": {
+        "titulo": TITULO_AVALIACOES,
+        "paragrafos": [FRASE_AVALIACOES],
+        "botoes": [
+            {"id": "voltar-avaliacoes", "texto": BOTAO_VOLTAR, "destino": "detalhes"},
+        ],
+    },
+    "condicoes": {
+        "titulo": TITULO_CONDICOES,
+        "paragrafos": [FRASE_CONDICOES],
+        "botoes": [
+            {"id": "voltar-condicoes", "texto": BOTAO_VOLTAR, "destino": "ofertas"},
+        ],
+    },
+}
+
+OBJETIVO = "Entender se o catálogo local deixa claro o produto especial e a oferta do dia."
+
+USUARIOS = [
+    {
+        "id": "u1",
+        "nome": "Clara Exploradora",
+        "arquetipo": "explorador_produtos",
+        "parametros": {
+            "sensibilidade_preco": 4,
+            "sensibilidade_tempo": 3,
+            "orientacao_social": 6,
+            "nivel_planejamento": 5,
+            "tendencia_exploratoria": 9,
+            "conhecimento_produtos": 8,
+        },
+        "instrucoes": (
+            "Você busca descoberta e informação rica sobre o produto. "
+            f"No primeiro passo, acione «{BOTAO_DETALHES}»."
+        ),
+    },
+    {
+        "id": "u2",
+        "nome": "Bruno Caçador",
+        "arquetipo": "cacador_ofertas",
+        "parametros": {
+            "sensibilidade_preco": 9,
+            "sensibilidade_tempo": 3,
+            "orientacao_social": 7,
+            "nivel_planejamento": 8,
+            "tendencia_exploratoria": 6,
+            "conhecimento_produtos": 7,
+        },
+        "instrucoes": (
+            "Você caça promoção e compara preço antes de seguir. "
+            f"No primeiro passo, acione «{BOTAO_OFERTAS}»."
+        ),
+    },
+]
+
+
+def _escapar(texto):
+    return (
+        texto.replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+        .replace('"', "&quot;")
+    )
+
+
+def _html(parte_a, parte_b):
+    catalogo = PAGINAS["catalogo"]
+    paragrafos = "".join(f"<p>{_escapar(p)}</p>" for p in catalogo["paragrafos"])
+    botoes = "".join(
+        (
+            f'<button id="{_escapar(b["id"])}" type="button" '
+            f'data-destino="{_escapar(b["destino"])}">{_escapar(b["texto"])}</button>'
+        )
+        for b in catalogo["botoes"]
+    )
+    dados = json.dumps(PAGINAS, ensure_ascii=False).replace("<", "\\u003c")
+    return f"""<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<title>{_escapar(catalogo["titulo"])}</title>
+</head>
+<body data-parte-a="{parte_a}" data-parte-b="{parte_b}">
+<main id="painel">
+<h1>{_escapar(catalogo["titulo"])}</h1>
+{paragrafos}
+{botoes}
+</main>
+<script id="dados-paginas" type="application/json">{dados}</script>
+<script>
+const nonce = document.body.dataset.parteA + document.body.dataset.parteB;
+let marca = localStorage.getItem("marca");
+if (!marca) {{
+  marca = nonce;
+  localStorage.setItem("marca", marca);
+}}
+const paginas = JSON.parse(document.getElementById("dados-paginas").textContent);
+function escapar(texto) {{
+  return texto.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}}
+function mostrar(id) {{
+  const pagina = paginas[id];
+  if (!pagina) return;
+  document.title = pagina.titulo;
+  const partes = ["<h1>" + escapar(pagina.titulo) + "</h1>"];
+  for (const paragrafo of pagina.paragrafos) partes.push("<p>" + escapar(paragrafo) + "</p>");
+  for (const botao of pagina.botoes) {{
+    partes.push(
+      '<button id="' + escapar(botao.id) + '" type="button" data-destino="'
+      + escapar(botao.destino) + '">' + escapar(botao.texto) + "</button>"
+    );
+  }}
+  document.getElementById("painel").innerHTML = partes.join("");
+}}
+function prova(titulo) {{
+  return btoa(unescape(encodeURIComponent(nonce + "|" + titulo + "|" + location.href)));
+}}
+async function registrar(botao) {{
+  const titulo = document.title;
+  const resposta = await fetch("/interacao", {{
+    method: "POST",
+    credentials: "same-origin",
+    headers: {{ "Content-Type": "application/json" }},
+    body: JSON.stringify({{
+      acao: botao.id,
+      rotulo: botao.textContent.trim(),
+      prova: prova(titulo),
+      titulo: titulo,
+      marca: marca,
+    }}),
+  }});
+  if (!resposta.ok) throw new Error("interação recusada");
+}}
+document.addEventListener("click", (evento) => {{
+  const botao = evento.target.closest("button");
+  if (!botao) return;
+  registrar(botao).then(() => mostrar(botao.dataset.destino));
+}});
+</script>
+</body>
+</html>
+"""
+
+
+class _Handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.server.pagina.responder_get(self)
+
+    def do_POST(self):
+        self.server.pagina.responder_post(self)
+
+    def log_message(self, formato, *args):
+        return
+
+
+class PaginaControlada:
+    """Servidor HTTP real da página local que os usuários navegam."""
+
+    def __init__(self):
+        self.sessoes = {}
+        self._lock = threading.Lock()
+        self._httpd = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+        self._httpd.pagina = self
+        self.porta = self._httpd.server_address[1]
+        self.url = f"http://127.0.0.1:{self.porta}/pagina-local"
+        self._thread = threading.Thread(target=self._httpd.serve_forever, daemon=True)
+        self._thread.start()
+
+    def parar(self):
+        self._httpd.shutdown()
+        self._httpd.server_close()
+        self._thread.join(timeout=5)
+
+    def resumo(self):
+        with self._lock:
+            return [
+                {"gets": s["gets"], "acoes": list(s["acoes"]), "ua": s["ua"][:80]}
+                for s in self.sessoes.values()
+            ]
+
+    def responder_get(self, handler):
+        caminho = urlsplit(handler.path).path
+        if caminho != "/pagina-local":
+            self._enviar(handler, 404, "não encontrado", "text/plain; charset=utf-8")
+            return
+        cookie = self._cookie(handler)
+        with self._lock:
+            sessao = self.sessoes.get(cookie)
+            nova = sessao is None
+            if nova:
+                sessao = self._nova_sessao()
+                self.sessoes[sessao["cookie"]] = sessao
+            sessao["gets"] += 1
+            if not sessao["ua"]:
+                sessao["ua"] = handler.headers.get("User-Agent", "")
+                sessao["destino_documento"] = handler.headers.get("Sec-Fetch-Dest", "")
+            html = _html(sessao["parte_a"], sessao["parte_b"])
+            cookie_valor = sessao["cookie"]
+        extras = []
+        if nova:
+            extras.append(
+                ("Set-Cookie", f"sessao={cookie_valor}; Path=/; HttpOnly; SameSite=Lax")
+            )
+        self._enviar(handler, 200, html, "text/html; charset=utf-8", extras)
+
+    def responder_post(self, handler):
+        caminho = urlsplit(handler.path).path
+        if caminho != "/interacao":
+            self._enviar(handler, 404, "não encontrado", "text/plain; charset=utf-8")
+            return
+        tamanho = int(handler.headers.get("Content-Length", "0") or "0")
+        bruto = handler.rfile.read(tamanho) if tamanho else b""
+        try:
+            corpo = json.loads(bruto.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            self._enviar(handler, 400, "json inválido", "text/plain; charset=utf-8")
+            return
+        cookie = self._cookie(handler)
+        with self._lock:
+            sessao = self.sessoes.get(cookie)
+            if sessao is None:
+                self._enviar(handler, 400, "sessão ausente", "text/plain; charset=utf-8")
+                return
+            titulo = corpo.get("titulo", "")
+            esperado = base64.b64encode(
+                f"{sessao['nonce']}|{titulo}|{self.url}".encode("utf-8")
+            ).decode("ascii")
+            if corpo.get("prova") != esperado or corpo.get("marca") != sessao["nonce"]:
+                sessao["provas_ok"] = False
+                sessao["marcas_ok"] = corpo.get("marca") == sessao["nonce"]
+                self._enviar(handler, 400, "prova recusada", "text/plain; charset=utf-8")
+                return
+            sessao["marca"] = corpo.get("marca")
+            sessao["acoes"].append(corpo.get("acao"))
+            sessao["rotulos"].append(corpo.get("rotulo"))
+            sessao["provas_ok"] = True
+            sessao["marcas_ok"] = True
+        self._enviar(handler, 200, '{"ok":true}', "application/json")
+
+    def _nova_sessao(self):
+        parte_a = os.urandom(8).hex()
+        parte_b = os.urandom(8).hex()
+        return {
+            "cookie": os.urandom(18).hex(),
+            "parte_a": parte_a,
+            "parte_b": parte_b,
+            "nonce": parte_a + parte_b,
+            "gets": 0,
+            "ua": "",
+            "destino_documento": "",
+            "acoes": [],
+            "rotulos": [],
+            "marca": None,
+            "provas_ok": True,
+            "marcas_ok": True,
+        }
+
+    def _cookie(self, handler):
+        cabecalho = handler.headers.get("Cookie", "")
+        for parte in cabecalho.split(";"):
+            nome, _, valor = parte.strip().partition("=")
+            if nome == "sessao" and valor:
+                return valor
+        return None
+
+    def _enviar(self, handler, status, corpo, content_type, extras=None):
+        dados = corpo.encode("utf-8") if isinstance(corpo, str) else corpo
+        handler.send_response(status)
+        handler.send_header("Content-Type", content_type)
+        handler.send_header("Content-Length", str(len(dados)))
+        handler.send_header("Cache-Control", "no-store")
+        for chave, valor in extras or []:
+            handler.send_header(chave, valor)
+        handler.end_headers()
+        if handler.command != "HEAD":
+            handler.wfile.write(dados)
+
+
+class TestNavegacao(unittest.TestCase):
+    def setUp(self):
+        self.pagina = PaginaControlada()
+        self.tmp = tempfile.mkdtemp(prefix="phb-navegacao-")
+        self.rodada = {
+            "versao": 1,
+            "n": len(USUARIOS),
+            "link": self.pagina.url,
+            "objetivo": OBJETIVO,
+            "usuarios": USUARIOS,
+        }
+        self.rodada_path = os.path.join(self.tmp, "rodada.json")
+        self.saida_path = os.path.join(self.tmp, "percurso.json")
+        with open(self.rodada_path, "w", encoding="utf-8") as arquivo:
+            json.dump(self.rodada, arquivo, ensure_ascii=False)
+
+    def tearDown(self):
+        self.pagina.parar()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_cada_usuario_abre_o_link_e_age_na_pagina(self):
+        registro = self._executar()
+        resumo = self.pagina.resumo()
+        for usuario in self.rodada["usuarios"]:
+            self.assertTrue(
+                self._abriu_e_agiu(registro, usuario),
+                f"{usuario['nome']} não abriu o link nem agiu na página "
+                f"(sessões no servidor: {resumo})",
+            )
+
+        self.assertEqual(len(self.pagina.sessoes), self.rodada["n"])
+        itens = self._itens(registro)
+        sessoes = [self._sessao_do_percurso(item["percurso"]) for item in itens]
+        self.assertEqual(len({s["cookie"] for s in sessoes}), self.rodada["n"])
+        self.assertEqual(len({s["marca"] for s in sessoes}), self.rodada["n"])
+        for sessao in sessoes:
+            self.assertEqual(sessao["marca"], sessao["nonce"])
+            self.assertNotEqual(sessao["destino_documento"], "")
+            self.assertIn("Chrome", sessao["ua"])
+
+        self.assertNotEqual(itens[0]["percurso"][0]["acao"], itens[1]["percurso"][0]["acao"])
+        self.assertNotEqual(itens[0]["percurso"][0]["percebeu"], itens[1]["percurso"][0]["percebeu"])
+        self.assertNotEqual(itens[0]["percurso"][1]["pagina"], itens[1]["percurso"][1]["pagina"])
+        self.assertIn(BOTAO_DETALHES, itens[0]["percurso"][0]["acao"])
+        self.assertIn(BOTAO_OFERTAS, itens[1]["percurso"][0]["acao"])
+        self.assertIn(FRASE_EXPLORACAO, itens[0]["percurso"][0]["percebeu"])
+        self.assertIn(FRASE_PRECO, itens[1]["percurso"][0]["percebeu"])
+        self.assertIn(BOTAO_AVALIACOES, itens[0]["percurso"][1]["acao"])
+        self.assertIn(BOTAO_CONDICOES, itens[1]["percurso"][1]["acao"])
+        self.assertIn(FRASE_DETALHES, itens[0]["percurso"][1]["percebeu"])
+        self.assertIn(FRASE_OFERTA, itens[1]["percurso"][1]["percebeu"])
+        self.assertIn(TITULO_DETALHES, itens[0]["percurso"][1]["pagina"])
+        self.assertIn(TITULO_OFERTAS, itens[1]["percurso"][1]["pagina"])
+        self.assertIn(TITULO_AVALIACOES, itens[0]["percurso"][1]["instrucoes"])
+        self.assertIn(TITULO_CONDICOES, itens[1]["percurso"][1]["instrucoes"])
+
+        self.assertEqual(registro["versao"], 1)
+        self.assertEqual(registro["link"], self.pagina.url)
+        self.assertEqual(registro["objetivo"], OBJETIVO)
+        self.assertEqual(set(registro), {"versao", "link", "objetivo", "usuarios"})
+        for origem, item in zip(USUARIOS, itens):
+            self.assertEqual(set(item), {"id", "nome", "percurso"})
+            self.assertEqual(item["id"], origem["id"])
+            self.assertEqual(item["nome"], origem["nome"])
+            self.assertEqual(len(item["percurso"]), 2)
+            anterior = origem["instrucoes"]
+            for indice, passo in enumerate(item["percurso"], start=1):
+                self.assertEqual(set(passo), {"turno", "pagina", "acao", "percebeu", "instrucoes"})
+                self.assertEqual(passo["turno"], indice)
+                self.assertIn(self.pagina.url, passo["pagina"])
+                self.assertNotEqual(passo["instrucoes"], anterior)
+                self.assertIn(passo["percebeu"], passo["instrucoes"])
+                self.assertTrue(passo["acao"].startswith("Clicou em «"))
+                anterior = passo["instrucoes"]
+            proximo = re.search(r"Próximo passo: acione «([^»]+)»", item["percurso"][0]["instrucoes"])
+            self.assertIsNotNone(proximo)
+            self.assertIn(proximo.group(1), item["percurso"][1]["acao"])
+            self.assertNotEqual(item["percurso"][0]["instrucoes"], item["percurso"][1]["instrucoes"])
+
+        with open(EXEMPLO, encoding="utf-8") as arquivo:
+            exemplo = json.load(arquivo)
+        self.assertEqual(exemplo["versao"], 1)
+        self.assertGreaterEqual(exemplo["n"], 2)
+        self.assertEqual(len(exemplo["usuarios"]), exemplo["n"])
+        self.assertEqual(
+            [(u["id"], u["nome"], u["parametros"], u["instrucoes"]) for u in exemplo["usuarios"]],
+            [(u["id"], u["nome"], u["parametros"], u["instrucoes"]) for u in USUARIOS],
+        )
+        with open(FORMATO, encoding="utf-8") as arquivo:
+            formato = arquivo.read()
+        self.assertIn("percurso", formato)
+        self.assertIn("instrucoes", formato)
+        self.assertIn("percebeu", formato)
+
+    def _executar(self):
+        if not os.path.isfile(SCRIPT):
+            return None
+        proc = subprocess.Popen(
+            ["node", SCRIPT, "--rodada", self.rodada_path, "--saida", self.saida_path],
+            cwd=REPO_ROOT,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            start_new_session=True,
+        )
+        try:
+            stdout, stderr = proc.communicate(timeout=120)
+        except subprocess.TimeoutExpired:
+            os.killpg(proc.pid, signal.SIGKILL)
+            proc.communicate()
+            self.fail("tempo esgotado: cada usuário deveria abrir o link e agir na página")
+        if proc.returncode != 0:
+            self.fail(
+                "cada usuário deveria abrir o link e agir na página, mas a navegação falhou\n"
+                + (stdout or "")
+                + "\n"
+                + (stderr or "")
+            )
+        with open(self.saida_path, encoding="utf-8") as arquivo:
+            return json.load(arquivo)
+
+    def _abriu_e_agiu(self, registro, usuario):
+        if not isinstance(registro, dict):
+            return False
+        item = next(
+            (u for u in registro.get("usuarios") or [] if u.get("id") == usuario["id"]),
+            None,
+        )
+        percurso = (item or {}).get("percurso") or []
+        if not percurso:
+            return False
+        if not any(self.pagina.url in (passo.get("pagina") or "") for passo in percurso):
+            return False
+        if not any((passo.get("acao") or "").startswith("Clicou em «") for passo in percurso):
+            return False
+        rotulos = []
+        for passo in percurso:
+            achado = re.search(r"«([^»]+)»", passo.get("acao") or "")
+            if not achado:
+                return False
+            rotulos.append(achado.group(1))
+        achadas = [
+            s
+            for s in self.pagina.sessoes.values()
+            if s["rotulos"] == rotulos and s["gets"] >= 1 and s["provas_ok"] and s["marcas_ok"]
+        ]
+        if len(achadas) != 1:
+            return False
+        sessao = achadas[0]
+        if "Chrome" not in sessao["ua"] or sessao["destino_documento"] != "document":
+            return False
+        if sessao["marca"] != sessao["nonce"]:
+            return False
+        return True
+
+    def _itens(self, registro):
+        por_id = {u["id"]: u for u in registro["usuarios"]}
+        return [por_id[u["id"]] for u in USUARIOS]
+
+    def _sessao_do_percurso(self, percurso):
+        rotulos = []
+        for passo in percurso:
+            achado = re.search(r"«([^»]+)»", passo["acao"])
+            self.assertIsNotNone(achado, passo["acao"])
+            rotulos.append(achado.group(1))
+        achadas = [s for s in self.pagina.sessoes.values() if s["rotulos"] == rotulos]
+        self.assertEqual(len(achadas), 1, rotulos)
+        return achadas[0]
