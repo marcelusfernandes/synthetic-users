@@ -1,0 +1,35 @@
+{
+  "decider": {
+    "name": "Marcelus",
+    "github": "marcelusfernandes"
+  },
+  "workers": {
+    "default": {
+      "github": "marcelusfernandes"
+    }
+  },
+  "merge": {
+    "default": "auto",
+    "allow_issue_override": true
+  },
+  "base": "main",
+  "merge_methods": {
+    "merge": false,
+    "squash": true,
+    "rebase": false
+  },
+  "checks": {
+    "test": "make test"
+  },
+  "layers": {
+    "merge": true,
+    "review": true,
+    "qa": true,
+    "worktrees": false,
+    "decisions": false,
+    "templates": false,
+    "ci": false,
+    "githooks": false,
+    "docs": false
+  }
+}
