@@ -17,16 +17,23 @@ import re
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import threading
 import unittest
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 SCRIPT = os.path.join(REPO_ROOT, "navegacao", "navegar.mjs")
+POLITICA = os.path.join(REPO_ROOT, "navegacao", "politica.mjs")
 EXEMPLO = os.path.join(REPO_ROOT, "navegacao", "exemplo", "rodada.json")
 FORMATO = os.path.join(REPO_ROOT, "navegacao", "FORMATO.md")
+TITULO_PRODUTO = "PHB v3 — Personas, Sessões e Turnos"
+ROTULOS_COLADOS = (
+    "Ver promoção do chá verdeConhecer a origem do chá pretoLer opiniões da comunidade"
+)
 
 TITULO_CATALOGO = "Catálogo local de prova"
 TITULO_DETALHES = "Detalhes do café especial"
@@ -527,3 +534,119 @@ class TestNavegacao(unittest.TestCase):
         achadas = [s for s in self.pagina.sessoes.values() if s["rotulos"] == rotulos]
         self.assertEqual(len(achadas), 1, rotulos)
         return achadas[0]
+
+
+class TestProdutoReal(unittest.TestCase):
+    """A interface do produto não tem id nos botões e o título não muda."""
+
+    def test_cada_usuario_age_na_interface_do_produto(self):
+        if not os.path.isfile(SCRIPT):
+            self.fail("cada usuário deveria abrir o link do produto e agir na página")
+        dados = tempfile.mkdtemp(prefix="phb-navegacao-produto-")
+        proc = subprocess.Popen(
+            [sys.executable, "-m", "app.server", "--porta", "0", "--dados", dados],
+            cwd=REPO_ROOT,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        try:
+            info = json.loads(proc.stdout.readline())
+            base = f"http://127.0.0.1:{info['porta']}/"
+            tmp = tempfile.mkdtemp(prefix="phb-navegacao-rodada-")
+            try:
+                rodada = {
+                    "versao": 1,
+                    "n": len(USUARIOS),
+                    "link": base,
+                    "objetivo": OBJETIVO,
+                    "usuarios": USUARIOS,
+                }
+                rodada_path = os.path.join(tmp, "rodada.json")
+                saida_path = os.path.join(tmp, "percurso.json")
+                with open(rodada_path, "w", encoding="utf-8") as arquivo:
+                    json.dump(rodada, arquivo, ensure_ascii=False)
+                nav = subprocess.run(
+                    ["node", SCRIPT, "--rodada", rodada_path, "--saida", saida_path],
+                    cwd=REPO_ROOT,
+                    capture_output=True,
+                    text=True,
+                    timeout=180,
+                )
+                self.assertEqual(
+                    nav.returncode,
+                    0,
+                    "a rodada não agiu na interface do produto\n"
+                    + (nav.stdout or "")
+                    + "\n"
+                    + (nav.stderr or ""),
+                )
+                self.assertTrue(os.path.isfile(saida_path), "nenhum percurso foi gravado")
+                with open(saida_path, encoding="utf-8") as arquivo:
+                    registro = json.load(arquivo)
+                self.assertEqual(registro["versao"], 1)
+                self.assertEqual(registro["link"], base)
+                for usuario in USUARIOS:
+                    item = next(u for u in registro["usuarios"] if u["id"] == usuario["id"])
+                    self.assertGreaterEqual(len(item["percurso"]), 1, usuario["nome"])
+                    passo = item["percurso"][0]
+                    self.assertIn(TITULO_PRODUTO, passo["pagina"])
+                    self.assertIn(base.rstrip("/"), passo["pagina"])
+                    self.assertIn("Criar persona", passo["acao"])
+                    self.assertNotIn("Criar personaNova sessão", passo["percebeu"])
+                    self.assertTrue(passo["percebeu"].strip())
+                    self.assertNotEqual(passo["instrucoes"], usuario["instrucoes"])
+                with urllib.request.urlopen(base + "api/personas", timeout=5) as resp:
+                    corpo = json.loads(resp.read().decode("utf-8"))
+                nomes = {p["nome"] for p in corpo["personas"]}
+                for usuario in USUARIOS:
+                    self.assertIn(usuario["nome"], nomes)
+            finally:
+                shutil.rmtree(tmp, ignore_errors=True)
+        finally:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=5)
+            proc.stdout.close()
+            proc.stderr.close()
+            shutil.rmtree(dados, ignore_errors=True)
+
+
+class TestPercebeu(unittest.TestCase):
+    def test_percebeu_nao_cola_rotulos_de_botoes(self):
+        if not os.path.isfile(POLITICA):
+            self.fail("o percebeu colou os rótulos dos botões: " + ROTULOS_COLADOS)
+        codigo = """
+import { perceber } from './navegacao/politica.mjs';
+const visivel = {
+  titulo: 'Chá local',
+  texto: 'O chá verde está em promoção nesta semana.\\n' + process.argv[1],
+  botoes: [
+    { id: 'c0', texto: 'Ver promoção do chá verde' },
+    { id: 'c1', texto: 'Conhecer a origem do chá preto' },
+    { id: 'c2', texto: 'Ler opiniões da comunidade' },
+  ],
+};
+const parametros = {
+  sensibilidade_preco: 9,
+  sensibilidade_tempo: 3,
+  orientacao_social: 4,
+  nivel_planejamento: 5,
+  tendencia_exploratoria: 4,
+  conhecimento_produtos: 5,
+};
+process.stdout.write(perceber(parametros, visivel));
+"""
+        proc = subprocess.run(
+            ["node", "--input-type=module", "-e", codigo, ROTULOS_COLADOS],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertNotIn(ROTULOS_COLADOS, proc.stdout)
+        self.assertIn("O chá verde está em promoção nesta semana.", proc.stdout)

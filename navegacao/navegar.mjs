@@ -71,12 +71,16 @@ function validarRodada(rodada) {
   }
 }
 
+function abriuOLink(visto, link) {
+  return visto.replace(/\/+$/, '') === link.replace(/\/+$/, '');
+}
+
 async function navegarUsuario(usuario, link) {
   return comNavegador(link, async (navegador) => {
     console.error(`Usuário ${usuario.id} (${usuario.nome}): navegador real isolado (${navegador.versao}).`);
     let instrucoes = usuario.instrucoes;
     let visivel = await navegador.ler();
-    if (visivel.url !== link) {
+    if (!abriuOLink(visivel.url, link)) {
       throw new Error(`${usuario.nome} não abriu o link informado. Viu ${visivel.url}.`);
     }
     const percurso = [];
@@ -86,8 +90,8 @@ async function navegarUsuario(usuario, link) {
       const percebeuAgora = perceber(usuario.parametros, visivel);
       const tituloAntes = visivel.titulo;
       const urlAntes = visivel.url;
-      await navegador.clicar(botao.id);
-      const depois = await navegador.lerDepois(tituloAntes);
+      await navegador.clicar(botao.id, usuario.nome);
+      const depois = await navegador.lerDepois(visivel);
       instrucoes = atualizarInstrucoes(usuario.parametros, percebeuAgora, depois);
       percurso.push({
         turno,
@@ -108,9 +112,19 @@ async function main() {
   const rodada = JSON.parse(readFileSync(args.rodada, 'utf8'));
   validarRodada(rodada);
   const usuarios = [];
-  for (const usuario of rodada.usuarios) usuarios.push(await navegarUsuario(usuario, rodada.link));
+  const falhas = [];
+  for (const usuario of rodada.usuarios) {
+    try {
+      usuarios.push(await navegarUsuario(usuario, rodada.link));
+    } catch (erro) {
+      falhas.push(`${usuario.nome}: ${erro.message}`);
+      console.error(erro?.stack || erro?.message || String(erro));
+      usuarios.push({ id: usuario.id, nome: usuario.nome, percurso: [] });
+    }
+  }
   const saida = { versao: 1, link: rodada.link, objetivo: rodada.objetivo, usuarios };
   writeFileSync(args.saida, `${JSON.stringify(saida, null, 2)}\n`, 'utf8');
+  if (falhas.length) process.exitCode = 1;
 }
 
 main().catch((erro) => {

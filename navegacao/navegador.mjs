@@ -151,10 +151,19 @@ async function lerPagina(cdp, sessionId) {
   const avaliacao = await cdp.enviar('Runtime.evaluate', {
     expression: `(() => {
       if (!document.body || document.readyState === 'loading') return null;
-      const botoes = [...document.querySelectorAll('button')].map((botao) => ({
-        id: botao.id,
-        texto: (botao.innerText || botao.textContent || '').replace(/\\s+/g, ' ').trim(),
-      })).filter((botao) => botao.id && botao.texto);
+      const visivel = (el) => {
+        if (el.disabled || el.getAttribute('aria-disabled') === 'true') return false;
+        const estilo = getComputedStyle(el);
+        if (estilo.display === 'none' || estilo.visibility === 'hidden') return false;
+        const rect = el.getBoundingClientRect();
+        return rect.width >= 1 && rect.height >= 1;
+      };
+      const controles = [...document.querySelectorAll('button, a[href], input[type="submit"], input[type="button"], [role="button"]')].filter(visivel);
+      controles.forEach((el, indice) => el.setAttribute('data-navegacao', 'c' + indice));
+      const botoes = controles.map((el) => ({
+        id: el.getAttribute('data-navegacao'),
+        texto: (el.innerText || el.value || el.textContent || '').replace(/\\s+/g, ' ').trim(),
+      })).filter((botao) => botao.texto);
       return {
         titulo: document.title,
         url: location.href,
@@ -181,11 +190,25 @@ async function ate(fn, timeoutMs, descricao) {
   throw new Error(descricao);
 }
 
-async function clicar(cdp, sessionId, id) {
+async function clicar(cdp, sessionId, id, textoCampo) {
   const avaliacao = await cdp.enviar('Runtime.evaluate', {
     expression: `(() => {
-      const el = document.getElementById(${JSON.stringify(id)});
+      const el = document.querySelector('[data-navegacao=' + JSON.stringify(${JSON.stringify(id)}) + ']');
       if (!el) return null;
+      const form = el.form || el.closest('form');
+      if (form) {
+        for (const campo of form.querySelectorAll('input, textarea')) {
+          const tipo = (campo.type || 'text').toLowerCase();
+          const editavel = campo.tagName === 'TEXTAREA' || ['text', 'search', 'email', 'url', 'tel', 'password'].includes(tipo);
+          if (!editavel || campo.disabled || campo.readOnly) continue;
+          if ((campo.value || '').trim()) continue;
+          if (!campo.required && campo.getAttribute('aria-required') !== 'true') continue;
+          campo.focus();
+          campo.value = ${JSON.stringify(textoCampo || '')};
+          campo.dispatchEvent(new Event('input', { bubbles: true }));
+          campo.dispatchEvent(new Event('change', { bubbles: true }));
+        }
+      }
       el.scrollIntoView({ block: 'center', inline: 'center' });
       const rect = el.getBoundingClientRect();
       return {
@@ -229,7 +252,7 @@ export async function comNavegador(link, fn) {
     '--window-size=1280,800',
     '--lang=pt-BR',
     'about:blank',
-  ], { stdio: ['ignore', 'pipe', 'pipe'] });
+  ], { stdio: ['ignore', 'pipe', 'pipe'], detached: true });
   let soquete;
   try {
     const wsUrl = await esperarPorta(proc);
@@ -263,14 +286,17 @@ export async function comNavegador(link, fn) {
           'não foi possível ler a página aberta',
         );
       },
-      async clicar(id) {
-        await clicar(cdp, sessionId, id);
+      async clicar(id, textoCampo) {
+        await clicar(cdp, sessionId, id, textoCampo);
       },
-      async lerDepois(tituloAntes) {
+      async lerDepois(antes) {
+        const textoAntes = String(antes.texto || '').replace(/\s+/g, ' ').trim();
         return ate(
           async () => {
             const visivel = await lerPagina(cdp, sessionId);
-            if (visivel?.titulo && visivel.titulo !== tituloAntes && visivel.texto?.trim()) return visivel;
+            if (!visivel?.texto?.trim()) return null;
+            const texto = visivel.texto.replace(/\s+/g, ' ').trim();
+            if (visivel.titulo !== antes.titulo || visivel.url !== antes.url || texto !== textoAntes) return visivel;
             return null;
           },
           8000,
@@ -280,11 +306,19 @@ export async function comNavegador(link, fn) {
     });
   } finally {
     try { soquete?.close(); } catch { /* o processo encerra a conexão */ }
-    if (proc.exitCode === null && proc.signalCode === null) proc.kill('SIGKILL');
+    try { process.kill(-proc.pid, 'SIGKILL'); } catch { /* o grupo já encerrou */ }
+    try { proc.kill('SIGKILL'); } catch { /* o processo já encerrou */ }
     await new Promise((resolve) => {
       if (proc.exitCode !== null || proc.signalCode !== null) resolve();
       else proc.once('exit', resolve);
     });
-    await rm(dir, { recursive: true, force: true });
+    for (let tentativa = 0; tentativa < 5; tentativa += 1) {
+      try {
+        await rm(dir, { recursive: true, force: true });
+        break;
+      } catch {
+        await new Promise((resolver) => setTimeout(resolver, 40));
+      }
+    }
   }
 }

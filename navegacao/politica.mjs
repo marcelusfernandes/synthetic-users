@@ -64,12 +64,28 @@ export function escolherAcao(instrucoes, parametros, botoes) {
   return escolherPorFoco(parametros, opcoes);
 }
 
+function linhaSoDeRotulos(linha, rotulos) {
+  let resto = linha.trim();
+  const ordenados = rotulos.filter(Boolean).sort((a, b) => b.length - a.length);
+  let avancou = true;
+  while (resto && avancou) {
+    avancou = false;
+    for (const rotulo of ordenados) {
+      if (!resto.startsWith(rotulo)) continue;
+      resto = resto.slice(rotulo.length).trim();
+      avancou = true;
+      break;
+    }
+  }
+  return resto.length === 0;
+}
+
 export function linhasVisiveis(visivel) {
-  const rotulos = new Set((visivel.botoes || []).map((botao) => botao.texto));
+  const rotulos = (visivel.botoes || []).map((botao) => botao.texto);
   return String(visivel.texto || '')
     .split(/\n+/)
     .map((linha) => linha.trim())
-    .filter((linha) => linha && linha !== visivel.titulo && !rotulos.has(linha));
+    .filter((linha) => linha && linha !== visivel.titulo && !linhaSoDeRotulos(linha, rotulos));
 }
 
 export function perceber(parametros, visivel) {
