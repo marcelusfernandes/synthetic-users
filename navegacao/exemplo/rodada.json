@@ -1,0 +1,36 @@
+{
+  "versao": 1,
+  "n": 2,
+  "link": "http://127.0.0.1:9/pagina-local",
+  "objetivo": "Entender se o catálogo local deixa claro o produto especial e a oferta do dia.",
+  "usuarios": [
+    {
+      "id": "u1",
+      "nome": "Clara Exploradora",
+      "arquetipo": "explorador_produtos",
+      "parametros": {
+        "sensibilidade_preco": 4,
+        "sensibilidade_tempo": 3,
+        "orientacao_social": 6,
+        "nivel_planejamento": 5,
+        "tendencia_exploratoria": 9,
+        "conhecimento_produtos": 8
+      },
+      "instrucoes": "Você busca descoberta e informação rica sobre o produto. No primeiro passo, acione «Ver detalhes do café especial»."
+    },
+    {
+      "id": "u2",
+      "nome": "Bruno Caçador",
+      "arquetipo": "cacador_ofertas",
+      "parametros": {
+        "sensibilidade_preco": 9,
+        "sensibilidade_tempo": 3,
+        "orientacao_social": 7,
+        "nivel_planejamento": 8,
+        "tendencia_exploratoria": 6,
+        "conhecimento_produtos": 7
+      },
+      "instrucoes": "Você caça promoção e compara preço antes de seguir. No primeiro passo, acione «Ver ofertas do dia»."
+    }
+  ]
+}
