@@ -9,22 +9,22 @@
     }
   },
   "merge": {
-    "default": "human",
+    "default": "auto",
     "allow_issue_override": true
   },
   "base": "main",
   "merge_methods": {
-    "merge": true,
+    "merge": false,
     "squash": true,
-    "rebase": true
+    "rebase": false
   },
   "checks": {
     "test": "make test"
   },
   "layers": {
-    "merge": false,
-    "review": false,
-    "qa": false,
+    "merge": true,
+    "review": true,
+    "qa": true,
     "worktrees": false,
     "decisions": false,
     "templates": false,

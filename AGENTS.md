@@ -54,14 +54,14 @@ This repo uses the **Relentless** agent plugin. Do **not** vendor plugin `agents
 1. Outcome milestone (`Theme: subtitle`) via `create-milestone.sh`
 2. **Parent epic first** (understanding) via `create-epic.sh` / skill `decompose-epic`
 3. Native sub-issues via `create-issue.sh --parent N` / `add-sub-issue.sh`
-4. Implement → `state:review`. The human merges, and the issue moves to `state:done` once the PR is merged.
+4. Implement → `state:review`. After isolated review approves the exact head SHA and CI is green, the squad merges automatically. The issue moves to `state:done` once the PR is merged.
 
 
 ## Labels
 - Exactly one `state:*` (swap with `set-state.sh`)
 - Exactly one type: `bug` | `enhancement` | `documentation` | `investigation` | `epic`
 - `human:pending` / `human:decided` — never bare-remove pending; use `/decide`
-- Merge override: `merge:auto` | `merge:human` (default for this repo: **human**). `merge:auto` has no effect while `layers.merge` is off.
+- Merge override: `merge:auto` | `merge:human` (default for this repo: **auto**). Marcelus, 17/12/2026 14:40 BRT: "Seta o merge do Synthetic Users Squad como auto, se é para parelelizar e acelerar as PRs nao podem ficar dependendo de mim, so entramos no human:pending". A PR does not wait for Marcelus. The human enters only on `human:pending`.
 
 ## Authorship markers
 - Agent comments: leading 🤖 + `<!-- relentless:author=agent -->`
