@@ -75,7 +75,7 @@ function abriuOLink(visto, link) {
   return visto.replace(/\/+$/, '') === link.replace(/\/+$/, '');
 }
 
-async function navegarUsuario(usuario, link) {
+async function navegarUsuario(usuario, link, objetivo) {
   return comNavegador(link, async (navegador) => {
     console.error(`Usuário ${usuario.id} (${usuario.nome}): navegador real isolado (${navegador.versao}).`);
     let instrucoes = usuario.instrucoes;
@@ -83,16 +83,31 @@ async function navegarUsuario(usuario, link) {
     if (!abriuOLink(visivel.url, link)) {
       throw new Error(`${usuario.nome} não abriu o link informado. Viu ${visivel.url}.`);
     }
+    const feitas = [];
+    let textoAntes = '';
     const percurso = [];
     for (let turno = 1; turno <= MAX_TURNOS; turno += 1) {
-      const botao = escolherAcao(instrucoes, usuario.parametros, visivel.botoes);
+      const contexto = { objetivo, jaFeitas: feitas };
+      const botao = escolherAcao(instrucoes, usuario.parametros, visivel.botoes, contexto);
       if (!botao) break;
-      const percebeuAgora = perceber(usuario.parametros, visivel);
+      const percebeuAgora = perceber(usuario.parametros, visivel, textoAntes);
       const tituloAntes = visivel.titulo;
       const urlAntes = visivel.url;
+      const antes = visivel;
       await navegador.clicar(botao.id, usuario.nome);
-      const depois = await navegador.lerDepois(visivel);
-      instrucoes = atualizarInstrucoes(usuario.parametros, percebeuAgora, depois);
+      let depois;
+      try {
+        depois = await navegador.lerDepois(visivel);
+      } catch (erro) {
+        feitas.push(botao.texto);
+        if (percurso.length === 0) throw erro;
+        continue;
+      }
+      feitas.push(botao.texto);
+      instrucoes = atualizarInstrucoes(usuario.parametros, percebeuAgora, depois, antes, {
+        objetivo,
+        jaFeitas: feitas,
+      });
       percurso.push({
         turno,
         pagina: `${tituloAntes} — ${urlAntes}`,
@@ -100,6 +115,7 @@ async function navegarUsuario(usuario, link) {
         percebeu: percebeuAgora,
         instrucoes,
       });
+      textoAntes = antes.texto;
       visivel = depois;
     }
     if (percurso.length === 0) throw new Error(`${usuario.nome} abriu o link, mas não agiu na página.`);
@@ -115,7 +131,7 @@ async function main() {
   const falhas = [];
   for (const usuario of rodada.usuarios) {
     try {
-      usuarios.push(await navegarUsuario(usuario, rodada.link));
+      usuarios.push(await navegarUsuario(usuario, rodada.link, rodada.objetivo));
     } catch (erro) {
       falhas.push(`${usuario.nome}: ${erro.message}`);
       console.error(erro?.stack || erro?.message || String(erro));

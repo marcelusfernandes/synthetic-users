@@ -559,7 +559,7 @@ class TestProdutoReal(unittest.TestCase):
                     "versao": 1,
                     "n": len(USUARIOS),
                     "link": base,
-                    "objetivo": OBJETIVO,
+                    "objetivo": "como começar uma simulação",
                     "usuarios": USUARIOS,
                 }
                 rodada_path = os.path.join(tmp, "rodada.json")
@@ -592,10 +592,21 @@ class TestProdutoReal(unittest.TestCase):
                     passo = item["percurso"][0]
                     self.assertIn(TITULO_PRODUTO, passo["pagina"])
                     self.assertIn(base.rstrip("/"), passo["pagina"])
-                    self.assertIn("Criar persona", passo["acao"])
+                    self.assertTrue(
+                        any("Criar persona" in passo_item["acao"] for passo_item in item["percurso"]),
+                        usuario["nome"],
+                    )
                     self.assertNotIn("Criar personaNova sessão", passo["percebeu"])
                     self.assertTrue(passo["percebeu"].strip())
                     self.assertNotEqual(passo["instrucoes"], usuario["instrucoes"])
+                    self.assertGreaterEqual(len(item["percurso"]), 2, usuario["nome"])
+                    for anterior, atual in zip(item["percurso"], item["percurso"][1:]):
+                        self.assertNotEqual(
+                            atual["instrucoes"],
+                            anterior["instrucoes"],
+                            f"{usuario['nome']}: as instruções do turno {atual['turno']} "
+                            f"repetiram o turno {anterior['turno']}",
+                        )
                 with urllib.request.urlopen(base + "api/personas", timeout=5) as resp:
                     corpo = json.loads(resp.read().decode("utf-8"))
                 nomes = {p["nome"] for p in corpo["personas"]}

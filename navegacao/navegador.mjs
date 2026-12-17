@@ -158,7 +158,13 @@ async function lerPagina(cdp, sessionId) {
         const rect = el.getBoundingClientRect();
         return rect.width >= 1 && rect.height >= 1;
       };
-      const controles = [...document.querySelectorAll('button, a[href], input[type="submit"], input[type="button"], [role="button"]')].filter(visivel);
+      const candidatos = [...document.querySelectorAll('button, a[href], input[type="submit"], input[type="button"], [role="button"], li')];
+      const controles = candidatos.filter((el) => {
+        if (!visivel(el)) return false;
+        if (el.tagName === 'LI' && el.querySelector('input, button, a, textarea, select')) return false;
+        const texto = (el.innerText || el.value || el.textContent || '').replace(/\\s+/g, ' ').trim();
+        return texto.length > 0 && texto.length <= 120;
+      });
       controles.forEach((el, indice) => el.setAttribute('data-navegacao', 'c' + indice));
       const botoes = controles.map((el) => ({
         id: el.getAttribute('data-navegacao'),

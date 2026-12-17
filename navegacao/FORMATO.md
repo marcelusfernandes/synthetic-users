@@ -81,4 +81,4 @@ node navegacao/navegar.mjs --rodada navegacao/exemplo/rodada.json --saida /tmp/p
 
 O navegador é o Chrome do ambiente (`CHROME_PATH` ou os binários conhecidos). Se não houver Chrome no Linux, o fluxo baixa o `chrome-headless-shell` público só para a prova local. Cada usuário abre um processo com `--user-data-dir` novo, então cookie e `localStorage` não passam de um usuário para o outro.
 
-O controle lido não precisa de `id`: entram botões, links e controles com `role="button"` que estejam visíveis. Uma ação conta quando o título, a URL ou o texto visível mudam. Se um usuário falha, o percurso dos outros ainda é gravado.
+O controle lido não precisa de `id`: entram botões, links, itens de lista sem formulário dentro e controles com `role="button"` que estejam visíveis. Uma ação conta quando o título, a URL ou o texto visível mudam. O próximo controle evita repetir o que esse usuário já acionou, e as instruções citam o texto que apareceu depois da ação. Se um usuário falha, o percurso dos outros ainda é gravado.
