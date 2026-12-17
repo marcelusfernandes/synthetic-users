@@ -600,6 +600,11 @@ class TestProdutoReal(unittest.TestCase):
                     self.assertTrue(passo["percebeu"].strip())
                     self.assertNotEqual(passo["instrucoes"], usuario["instrucoes"])
                     self.assertGreaterEqual(len(item["percurso"]), 2, usuario["nome"])
+                    self.assertEqual(
+                        [passo_item["turno"] for passo_item in item["percurso"]],
+                        [1, 2, 3, 4],
+                        f"{usuario['nome']}: uma ação feita sumiu do percurso",
+                    )
                     for anterior, atual in zip(item["percurso"], item["percurso"][1:]):
                         self.assertNotEqual(
                             atual["instrucoes"],
@@ -661,3 +666,250 @@ process.stdout.write(perceber(parametros, visivel));
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertNotIn(ROTULOS_COLADOS, proc.stdout)
         self.assertIn("O chá verde está em promoção nesta semana.", proc.stdout)
+
+
+class TestInstrucoesEPerfil(unittest.TestCase):
+    def test_instrucoes_nao_trazem_rotulos_colados(self):
+        if not os.path.isfile(POLITICA):
+            self.fail("as instruções trouxeram rótulos colados: Adicionar chá verde ao carrinhoVoltar à loja")
+        codigo = """
+import { atualizarInstrucoes } from './navegacao/politica.mjs';
+const colados = 'Adicionar chá verde ao carrinhoVoltar à loja';
+const botoes = [
+  { id: 'c0', texto: 'Adicionar chá verde ao carrinho' },
+  { id: 'c1', texto: 'Voltar à loja' },
+  { id: 'c2', texto: 'Ver promoção do chá verde' },
+];
+const visivel = {
+  titulo: 'Loja de chá',
+  texto: 'O chá verde está em promoção nesta semana.\\n' + colados,
+  botoes,
+};
+const instrucoes = atualizarInstrucoes(
+  { sensibilidade_preco: 9, orientacao_social: 3 },
+  'Na página «Loja de chá», chamou atenção: O chá verde está em promoção nesta semana.',
+  visivel,
+  { texto: 'antes' },
+  { objetivo: 'entender a promoção do chá verde', jaFeitas: [] },
+);
+process.stdout.write(instrucoes);
+if (instrucoes.includes(colados)) process.exitCode = 2;
+"""
+        proc = subprocess.run(
+            ["node", "--input-type=module", "-e", codigo],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+        self.assertNotIn("Adicionar chá verde ao carrinhoVoltar à loja", proc.stdout)
+        self.assertIn("O chá verde está em promoção nesta semana.", proc.stdout)
+
+    def test_perfil_social_nao_repete_o_primeiro_passo_do_preco(self):
+        if not os.path.isfile(SCRIPT):
+            self.fail("qa3 seguiu o mesmo primeiro passo de qa1")
+        pagina = PaginaDoCha()
+        try:
+            rodada = {
+                "versao": 1,
+                "n": 3,
+                "link": pagina.url,
+                "objetivo": "entender a promoção do chá verde",
+                "usuarios": USUARIOS_CHA,
+            }
+            registro = self._rodar(rodada)
+            acoes = {
+                item["id"]: item["percurso"][0]["acao"]
+                for item in registro["usuarios"]
+            }
+            self.assertIn("promoção", acoes["qa1"])
+            self.assertIn("opiniões", acoes["qa3"])
+            self.assertNotEqual(acoes["qa1"], acoes["qa3"])
+            for item in registro["usuarios"]:
+                for passo in item["percurso"]:
+                    self.assertNotIn("Adicionar chá verde ao carrinhoVoltar à loja", passo["instrucoes"])
+                    self.assertNotIn("Ler opiniões da comunidade sobre o chá pretoVoltar à loja", passo["instrucoes"])
+        finally:
+            pagina.parar()
+
+    def test_acao_feita_entra_no_percurso_mesmo_sem_mudar_a_pagina(self):
+        if not os.path.isfile(SCRIPT):
+            self.fail("a ação feita sumiu do percurso")
+        pagina = PaginaSemEfeito()
+        try:
+            rodada = {
+                "versao": 1,
+                "n": 1,
+                "link": pagina.url,
+                "objetivo": "abrir o detalhe e tocar de novo",
+                "usuarios": [USUARIOS_CHA[0]],
+            }
+            registro = self._rodar(rodada)
+            acoes = [passo["acao"] for passo in registro["usuarios"][0]["percurso"]]
+            self.assertTrue(
+                any("Tocar sem efeito" in acao for acao in acoes),
+                acoes,
+            )
+        finally:
+            pagina.parar()
+
+    def _rodar(self, rodada):
+        tmp = tempfile.mkdtemp(prefix="phb-navegacao-cha-")
+        try:
+            rodada_path = os.path.join(tmp, "rodada.json")
+            saida_path = os.path.join(tmp, "percurso.json")
+            with open(rodada_path, "w", encoding="utf-8") as arquivo:
+                json.dump(rodada, arquivo, ensure_ascii=False)
+            nav = subprocess.run(
+                ["node", SCRIPT, "--rodada", rodada_path, "--saida", saida_path],
+                cwd=REPO_ROOT,
+                capture_output=True,
+                text=True,
+                timeout=180,
+            )
+            self.assertEqual(nav.returncode, 0, (nav.stdout or "") + "\n" + (nav.stderr or ""))
+            with open(saida_path, encoding="utf-8") as arquivo:
+                return json.load(arquivo)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
+USUARIOS_CHA = [
+    {
+        "id": "qa1",
+        "nome": "Marta Pechincheira",
+        "arquetipo": "cacador_ofertas",
+        "parametros": {
+            "sensibilidade_preco": 9,
+            "sensibilidade_tempo": 3,
+            "orientacao_social": 4,
+            "nivel_planejamento": 5,
+            "tendencia_exploratoria": 4,
+            "conhecimento_produtos": 5,
+        },
+        "instrucoes": "Leia a loja e escolha o caminho do seu perfil.",
+    },
+    {
+        "id": "qa2",
+        "nome": "Caio Origem",
+        "arquetipo": "explorador_produtos",
+        "parametros": {
+            "sensibilidade_preco": 3,
+            "sensibilidade_tempo": 3,
+            "orientacao_social": 4,
+            "nivel_planejamento": 5,
+            "tendencia_exploratoria": 9,
+            "conhecimento_produtos": 8,
+        },
+        "instrucoes": "Leia a loja e escolha o caminho do seu perfil.",
+    },
+    {
+        "id": "qa3",
+        "nome": "Lia Social",
+        "arquetipo": "organizador_role",
+        "parametros": {
+            "sensibilidade_preco": 3,
+            "sensibilidade_tempo": 4,
+            "orientacao_social": 9,
+            "nivel_planejamento": 5,
+            "tendencia_exploratoria": 5,
+            "conhecimento_produtos": 5,
+        },
+        "instrucoes": "Leia a loja e escolha o caminho do seu perfil.",
+    },
+]
+
+
+class _HandlerCha(BaseHTTPRequestHandler):
+    def do_GET(self):
+        if urlsplit(self.path).path != "/loja":
+            self.send_response(404)
+            self.end_headers()
+            return
+        corpo = _html_cha().encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(corpo)))
+        self.end_headers()
+        self.wfile.write(corpo)
+
+    def log_message(self, formato, *args):
+        return
+
+
+def _html_cha():
+    return """<!DOCTYPE html>
+<html lang="pt-BR"><head><meta charset="utf-8"><title>Loja de chá</title></head>
+<body>
+<h1>Loja de chá</h1>
+<p id="painel">O chá verde está em promoção nesta semana. A comunidade descreve o aroma do chá preto.</p>
+<p id="colados">Adicionar chá verde ao carrinhoVoltar à loja</p>
+<button type="button" id="promo">Ver promoção do chá verde</button>
+<button type="button" id="opinioes">Ler opiniões da comunidade</button>
+<button type="button" id="carrinho">Adicionar chá verde ao carrinho</button>
+<button type="button" id="voltar">Voltar à loja</button>
+<script>
+document.addEventListener('click', (evento) => {
+  const botao = evento.target.closest('button');
+  if (!botao || botao.id === 'voltar') return;
+  document.getElementById('painel').textContent = 'Você abriu ' + botao.textContent.trim() + '.';
+});
+</script>
+</body></html>
+"""
+
+
+class PaginaDoCha:
+    def __init__(self):
+        self._httpd = ThreadingHTTPServer(("127.0.0.1", 0), _HandlerCha)
+        self.url = f"http://127.0.0.1:{self._httpd.server_address[1]}/loja"
+        self._thread = threading.Thread(target=self._httpd.serve_forever, daemon=True)
+        self._thread.start()
+
+    def parar(self):
+        self._httpd.shutdown()
+        self._httpd.server_close()
+        self._thread.join(timeout=5)
+
+
+class PaginaSemEfeito:
+    def __init__(self):
+        self._httpd = ThreadingHTTPServer(("127.0.0.1", 0), _HandlerSemEfeito)
+        self.url = f"http://127.0.0.1:{self._httpd.server_address[1]}/loja"
+        self._thread = threading.Thread(target=self._httpd.serve_forever, daemon=True)
+        self._thread.start()
+
+    def parar(self):
+        self._httpd.shutdown()
+        self._httpd.server_close()
+        self._thread.join(timeout=5)
+
+
+class _HandlerSemEfeito(BaseHTTPRequestHandler):
+    def do_GET(self):
+        if urlsplit(self.path).path != "/loja":
+            self.send_response(404)
+            self.end_headers()
+            return
+        corpo = """<!DOCTYPE html>
+<html lang="pt-BR"><head><meta charset="utf-8"><title>Detalhe local</title></head>
+<body>
+<h1>Detalhe local</h1>
+<p id="painel">O detalhe ainda não foi aberto.</p>
+<button type="button" id="abrir">Abrir o detalhe</button>
+<button type="button" id="tocar">Tocar sem efeito</button>
+<script>
+document.getElementById('abrir').addEventListener('click', () => {
+  document.getElementById('painel').textContent = 'O detalhe foi aberto.';
+});
+</script>
+</body></html>
+""".encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(corpo)))
+        self.end_headers()
+        self.wfile.write(corpo)
+
+    def log_message(self, formato, *args):
+        return

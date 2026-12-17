@@ -86,7 +86,9 @@ async function navegarUsuario(usuario, link, objetivo) {
     const feitas = [];
     let textoAntes = '';
     const percurso = [];
-    for (let turno = 1; turno <= MAX_TURNOS; turno += 1) {
+    let tentativas = 0;
+    while (percurso.length < MAX_TURNOS && tentativas < MAX_TURNOS * 3) {
+      tentativas += 1;
       const contexto = { objetivo, jaFeitas: feitas };
       const botao = escolherAcao(instrucoes, usuario.parametros, visivel.botoes, contexto);
       if (!botao) break;
@@ -94,29 +96,37 @@ async function navegarUsuario(usuario, link, objetivo) {
       const tituloAntes = visivel.titulo;
       const urlAntes = visivel.url;
       const antes = visivel;
-      await navegador.clicar(botao.id, usuario.nome);
-      let depois;
       try {
-        depois = await navegador.lerDepois(visivel);
+        await navegador.clicar(botao.id, usuario.nome);
       } catch (erro) {
         feitas.push(botao.texto);
         if (percurso.length === 0) throw erro;
         continue;
       }
+      let depois = null;
+      try {
+        depois = await navegador.lerDepois(visivel);
+      } catch {
+        depois = null;
+      }
       feitas.push(botao.texto);
-      instrucoes = atualizarInstrucoes(usuario.parametros, percebeuAgora, depois, antes, {
-        objetivo,
-        jaFeitas: feitas,
-      });
+      if (depois) {
+        instrucoes = atualizarInstrucoes(usuario.parametros, percebeuAgora, depois, antes, {
+          objetivo,
+          jaFeitas: feitas,
+        });
+        textoAntes = antes.texto;
+        visivel = depois;
+      } else {
+        instrucoes = `${percebeuAgora} A ação em «${botao.texto}» não alterou a página «${tituloAntes}».`;
+      }
       percurso.push({
-        turno,
+        turno: percurso.length + 1,
         pagina: `${tituloAntes} — ${urlAntes}`,
         acao: `Clicou em «${botao.texto}».`,
         percebeu: percebeuAgora,
         instrucoes,
       });
-      textoAntes = antes.texto;
-      visivel = depois;
     }
     if (percurso.length === 0) throw new Error(`${usuario.nome} abriu o link, mas não agiu na página.`);
     return { id: usuario.id, nome: usuario.nome, percurso };

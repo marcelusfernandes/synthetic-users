@@ -108,16 +108,26 @@ export function escolherPorFoco(parametros, botoes, contexto = {}) {
     ? opcoes.filter((botao) => !usadas.has(botao.texto))
     : opcoes;
   const chave = foco(parametros);
-  let melhor = null;
-  let nota = 0;
+  let melhorPerfil = null;
+  let notaPerfil = 0;
   for (const botao of pool) {
-    const atual = pontuar(chave, botao.texto) + pontuarObjetivo(contexto.objetivo, botao.texto);
-    if (atual > nota) {
-      nota = atual;
-      melhor = botao;
+    const atual = pontuar(chave, botao.texto);
+    if (atual > notaPerfil) {
+      notaPerfil = atual;
+      melhorPerfil = botao;
     }
   }
-  return melhor || pool[0];
+  if (melhorPerfil) return melhorPerfil;
+  let melhorObjetivo = null;
+  let notaObjetivo = 0;
+  for (const botao of pool) {
+    const atual = pontuarObjetivo(contexto.objetivo, botao.texto);
+    if (atual > notaObjetivo) {
+      notaObjetivo = atual;
+      melhorObjetivo = botao;
+    }
+  }
+  return melhorObjetivo || pool[0];
 }
 
 export function escolherAcao(instrucoes, parametros, botoes, contexto = {}) {
@@ -145,7 +155,7 @@ export function perceber(parametros, visivel, textoAntes = '') {
 
 export function atualizarInstrucoes(parametros, percebeu, visivelDepois, visivelAntes = {}, contexto = {}) {
   const novas = linhasNovas(visivelAntes.texto, visivelDepois.texto)
-    .filter((linha) => linha && linha !== visivelDepois.titulo);
+    .filter((linha) => !linhaRuido(linha, visivelDepois));
   const trecho = novas.slice(-2).join(' ').replace(/\s+/g, ' ').trim().slice(0, 220);
   const vezes = trecho
     ? linhasNovas('', visivelDepois.texto).filter((linha) => linha === novas[novas.length - 1]).length
